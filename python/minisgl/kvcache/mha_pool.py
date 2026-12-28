@@ -25,6 +25,7 @@ class MHAKVCache(BaseKVCachePool):
     ) -> None:
         tp_info = get_tp_info()
         local_kv_heads = div_even(num_kv_heads, tp_info.size, allow_replicate=True)
+        # shape: 2个kv，层数，页数，页大小，tp时本地kv头数，头维度
         self._kv_buffer = torch.empty(
             (2, num_layers, num_pages, page_size, local_kv_heads, head_dim),
             device=device,

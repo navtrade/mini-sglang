@@ -18,8 +18,8 @@ def _run_scheduler(args: ServerArgs, ack_queue: mp.Queue[str]) -> None:
     from minisgl.scheduler import Scheduler
 
     with torch.inference_mode():
-        scheduler = Scheduler(args)
-        scheduler.sync_all_ranks()
+        scheduler = Scheduler(args) # 加载权重、建 NCCL/gloo 组、capture graph...
+        scheduler.sync_all_ranks()  # barrier
 
         if args.tp_info.is_primary():
             ack_queue.put("Scheduler is ready")
@@ -41,6 +41,8 @@ def launch_server(run_shell: bool = False) -> None:
     from .api_server import run_api_server
     from .args import parse_args
 
+    # sys.argv[0]  当前脚本或入口模块名，
+    # sys.argv[1:] 所有参数
     server_args, run_shell = parse_args(sys.argv[1:], run_shell)
     logger = init_logger(__name__, "initializer")
 
@@ -103,7 +105,7 @@ def launch_server(run_shell: bool = False) -> None:
             ).start()
 
         # Wait for acknowledgments from all worker processes:
-        # - world_size schedulers (but only primary rank sends ack)
+        # - world_size schedulers (but only primary rank sends ack) 
         # - num_tokenizers tokenizers
         # - 1 detokenizer
         # Total acks expected: 1 + num_tokenizers + 1 = num_tokenizers + 2

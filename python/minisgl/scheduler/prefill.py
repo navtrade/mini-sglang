@@ -21,6 +21,9 @@ logger = init_logger(__name__)
 
 
 class ChunkedReq(Req):
+    """
+    ChunkedReq 不会采样或进入 Decode 管理器
+    """
     def append_host(self, next_token: torch.Tensor) -> None:
         raise NotImplementedError("ChunkedReq should not be sampled")
 
@@ -37,11 +40,17 @@ class PrefillAdder:
     table_manager: TableManager
 
     def _try_allocate_one(self, req: PendingReq) -> Tuple[BaseCacheHandle, int] | None:
+        """
+        return 
+            handle
+            table_idx: tableManager中的空闲的请求槽位
+        """
         if self.table_manager.available_size == 0:
             return None
 
         # TODO: consider host cache match case
         handle = self.cache_manager.match_req(req).cuda_handle
+        # 已经缓存的token数，如请求输入1000个，前800已在缓存中，本次只处理剩余200个
         cached_len = handle.cached_len
         # TODO: better estimate policy
         extend_len = req.input_len - cached_len
@@ -49,9 +58,10 @@ class PrefillAdder:
 
         if estimated_len + self.reserved_size > self.cache_manager.available_size:
             return None
+        # lock后，这段缓存不会被当前调度过程淘汰
         self.cache_manager.lock(handle)
         if estimated_len + self.reserved_size > self.cache_manager.available_size:
-            return self.cache_manager.unlock(handle)
+            return self.cache_manager.unlock(handle) # 二次检查失败解锁句柄
 
         table_idx = self.table_manager.allocate()
         if cached_len > 0:  # NOTE: set the cached part
@@ -69,6 +79,9 @@ class PrefillAdder:
         table_idx: int,
         cached_len: int,
     ) -> Req:
+        """
+        将一个待处理请求转换为调度器可执行的 Req，并负责处理分块 Prefill
+        """
         remain_len = pending_req.input_len - cached_len
         chunk_size = min(self.token_budget, remain_len)
         is_chunked = chunk_size < remain_len
@@ -130,6 +143,7 @@ class PrefillManager:
         # estimated offset due to in-flight decode
         adder = PrefillAdder(
             token_budget=prefill_budget,
+            # 为decode预留token，避免prefill挤占正在decode的请求
             reserved_size=self.decode_manager.inflight_tokens,
             cache_manager=self.cache_manager,
             table_manager=self.table_manager,

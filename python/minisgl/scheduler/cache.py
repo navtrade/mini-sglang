@@ -13,24 +13,39 @@ if TYPE_CHECKING:
 
 
 class CacheManager:
+    """
+    管理KV Cache 的物理资源：
+        分配和释放物理页
+        管理 Prefix Cache
+        填写逻辑位置到物理位置的映射
+    """
+
     def __init__(self, num_pages: int, page_size: int, page_table: torch.Tensor, type: str):
         # The `_free_slots` follows a page-aligned manner. For example, if page_size = 2,
         # the `_free_slots` may look like [0, 2, 4, 6, ...], and each slot represents a page.
         device = page_table.device
+        # 空闲物理页起始位置，如page_size = 2，num_pages = 4，
+        # 则free_slots = [0, 2, 4, 6]，每个页由连续的两个物理 token 槽位组成
         self.free_slots = torch.arange(num_pages, dtype=torch.int32, device=device) * page_size
+        
+        # 前缀缓存
         self.prefix_cache = create_prefix_cache(device=device, type=type)
         self.device = device
         self.num_pages = num_pages
-        self.page_table = page_table
+        self.page_table = page_table # 逻辑位置到物理位置的映射
         self.page_size = page_size
 
     def match_req(self, req: PendingReq) -> MatchResult:
         input_len = req.input_len
         assert input_len > 0, "Input length must be greater than 0."
+        # 排除最后一个token，
         return self.prefix_cache.match_prefix(req.input_ids[: input_len - 1])
 
     @property
     def available_size(self) -> int:
+        """
+        可淘汰缓存的总容量 + free page 
+        """
         return self.prefix_cache.size_info.evictable_size + len(self.free_slots) * self.page_size
 
     def lock(self, handle: BaseCacheHandle) -> None:
@@ -49,7 +64,9 @@ class CacheManager:
                 needed_pages += last_page - first_page
                 allocation_info.append((req.table_idx, first_page, last_page))
         if needed_pages > 0:
+            # 1分配物理页，2将物理页展开为物理 token 槽位
             allocated = self._page_to_token(self._allocate(needed_pages))
+            # 3写入 page_table
             _write_page_table(self.page_table, allocated, allocation_info, self.page_size)
 
     def cache_req(self, req: Req, *, finished: bool) -> None:
@@ -104,6 +121,11 @@ class CacheManager:
             self.free_slots = torch.cat([self.free_slots] + lazy_free_list)
 
     def _allocate(self, needed_pages: int) -> torch.Tensor:
+        """
+        1. 使用 free_slots 中的空闲页
+        2. 空闲页不足时，从 Prefix Cache 淘汰页面
+        3. 分配所需数量的页
+        """
         if needed_pages > (free_pages := len(self.free_slots)):
             evicted = self.prefix_cache.evict((needed_pages - free_pages) * self.page_size)
             self.free_slots = torch.cat([self.free_slots, evicted[:: self.page_size]])
@@ -130,8 +152,18 @@ def _write_page_table(
     allocation_info: List[Tuple[int, int, int]],
     page_size: int,
 ) -> None:
+    """
+    allocated：分配得到的物理 KV 槽位
+    allocation_info = [
+        (table_idx, first_page, last_page),
+        ...
+    ]
+    """
     needed_tokens = len(allocated)
+    # 每个待写位置属于哪个请求
     table_idx_host = torch.empty(needed_tokens, dtype=torch.int64, pin_memory=True)
+
+    # 逻辑序列位置
     positions_host = torch.empty(needed_tokens, dtype=torch.int64, pin_memory=True)
     offset = 0
     for table_idx, first_page, last_page in allocation_info:

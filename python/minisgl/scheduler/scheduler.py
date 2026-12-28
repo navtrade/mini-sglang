@@ -46,12 +46,17 @@ class Scheduler(SchedulerIOMixin):
     def __init__(self, config: SchedulerConfig):
         from minisgl.engine import Engine
 
+        # 初始化kv_cache、page_table、加载权重、cuda_graph等
         self.engine = Engine(config)
 
         # use another stream to overlap metadata processing with computation
         self.device = self.engine.device
+
+        # 创建一条绑定到某个 GPU 的 CUDA 流对象，class
         self.stream = torch.cuda.Stream(device=self.device)
+        # 上下文管理器,在 with 块内把当前流临时切换为入参中的stream,退出时恢复原流
         self.engine_stream_ctx = torch.cuda.stream(self.engine.stream)
+        # 直接把当前流设置为入参stream,不会自动回复，需要手动恢复
         torch.cuda.set_stream(self.stream)
 
         # initialize other managers
@@ -86,6 +91,16 @@ class Scheduler(SchedulerIOMixin):
 
         It will overlap the execution of current batch and processing of last batch's results,
         which can effectively hide CPU latency and improve GPU utilization.
+
+        GPU 正在计算当前批次,CPU 正在处理上一批的结果,
+        调度下一批的准备工作与计算重叠
+
+        CPU 线程：接收消息、调度、准备本批次元数据
+        GPU：上一批或本批次 forward 执行
+        结果复制：异步从 GPU 复制到 CPU
+
+        last_data: 接收上一轮仍在执行的数据
+        return:    本轮新启动的前向计算数据
         """
         blocking = not (
             last_data is not None  # don't block if we have a batch to be processed
@@ -99,22 +114,34 @@ class Scheduler(SchedulerIOMixin):
         ongoing_data = None
         if forward_input is not None:
             with self.engine_stream_ctx:  # run the batch in the engine's stream
+                # wait_stream 确保 engine 使用前数据准备已完成
                 self.engine.stream.wait_stream(self.stream)
+                # _forward 在 engine 的 CUDA stream 上执行
                 ongoing_data = (forward_input, self._forward(forward_input))
 
+        # 处理上一批结果
         self._process_last_data(last_data)
+
+        # 返回GPU正在处理中的本批次数据
         return ongoing_data
 
     def normal_loop(self) -> None:
+        # 决定是否阻塞等待消息
+        # 有待处理的 prefill/decode 请求时，receive_msg 可以非阻塞地检查消息；
+        # 否则阻塞等待新请求。
         blocking = not (self.prefill_manager.runnable or self.decode_manager.runnable)
         for msg in self.receive_msg(blocking=blocking):
             self._process_one_msg(msg)
 
+        # 调度并准备下一批
         forward_input = self._schedule_next_batch()
         ongoing_data = None
+
+        # 立即执行
         if forward_input is not None:
             ongoing_data = (forward_input, self._forward(forward_input))
 
+        # 处理刚完成的结果
         self._process_last_data(ongoing_data)
 
     @torch.inference_mode()
@@ -172,7 +199,7 @@ class Scheduler(SchedulerIOMixin):
                 self._process_one_msg(msg)
         elif isinstance(msg, ExitMsg):
             raise KeyboardInterrupt
-        elif isinstance(msg, UserMsg):
+        elif isinstance(msg, UserMsg): # 用户请求
             logger.debug_rank0("Received user msg: %s", msg)
             input_len, max_seq_len = len(msg.input_ids), self.engine.max_seq_len
             max_output_len = max_seq_len - input_len
@@ -186,6 +213,8 @@ class Scheduler(SchedulerIOMixin):
                 logger.warning_rank0(
                     f"Adjust max_tokens to {max_output_len} for request {msg.uid}."
                 )
+
+            # 加入prefill等待队列
             self.prefill_manager.add_one_req(msg)
         elif isinstance(msg, AbortBackendMsg):
             logger.debug_rank0("Aborting request %d", msg.uid)

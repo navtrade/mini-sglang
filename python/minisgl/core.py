@@ -28,7 +28,7 @@ class SamplingParams:
 @dataclass(eq=False)
 class Req:
     input_ids: torch.Tensor  # cpu tensor
-    table_idx: int
+    table_idx: int      
     cached_len: int
     output_len: int
     uid: int
@@ -99,6 +99,10 @@ class Batch:
 
 @dataclass
 class Context:
+    """
+    保存当前推理批次需要共享的全局状态, 包括：
+    页大小；KV Cache；Page Table；Attention 后端；MoE 后端。
+    """
     page_size: int
     # NOTE: this table always treat page_size = 1
     page_table: torch.Tensor = field(init=False)

@@ -66,6 +66,7 @@ class EnvClassSingleton:
 
     # backend runtime
     FLASHINFER_USE_TENSOR_CORES = EnvOption()
+    # 禁用调度器的 overlap scheduling（CPU 调度与 GPU 计算重叠）
     DISABLE_OVERLAP_SCHEDULING = EnvBool(False)
     PYNCCL_MAX_BUFFER_SIZE = EnvMem(1024**3)
 
