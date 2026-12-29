@@ -23,6 +23,21 @@ if TYPE_CHECKING:
 
 
 class GatedMLP(BaseOP):
+    """
+    实现标准 SwiGLU/GELU gated MLP:
+
+  x
+  ↓
+gate_up_proj
+  ↓
+gate + up
+  ↓
+activation(gate) * up
+  ↓
+down_proj
+  ↓
+output
+    """
     def __init__(self, config: ModelConfig):
         self.gate_up_proj = LinearColParallelMerged(
             config.hidden_size,
@@ -43,14 +58,30 @@ class GatedMLP(BaseOP):
 
     @nvtx_annotate("MLP")
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # gate_up 当前 rank 的局部输出布局是 [local_gate, local_up]
         gate_up = self.gate_up_proj.forward(x)
         del x
+
+        # act_fn 是 silu_and_mul 或 gelu_and_mul，它会把这个合并向量拆成 gate/up 两部分，
+        # 再执行：silu(gate) * up，所以该类本身不负责拆分 gate/up；它只负责产生合并后的局部输出。
+        # 拆分由 activation 函数完成。
         y = self.act_fn(gate_up)
         del gate_up
         return self.down_proj.forward(y)
 
 
 class MoEMLP(BaseOP):
+    """
+hidden_states
+    ↓
+router gate
+    ↓
+router_logits
+    ↓
+MoELayer
+    ↓
+final_hidden_states
+    """
     def __init__(self, config: ModelConfig):
         self.experts = MoELayer(
             num_experts=config.num_experts,
@@ -59,6 +90,7 @@ class MoEMLP(BaseOP):
             intermediate_size=config.moe_intermediate_size,
             renormalize=config.norm_topk_prob,
         )
+        # router gate       
         self.gate = LinearReplicated(
             config.hidden_size,
             config.num_experts,
@@ -77,6 +109,19 @@ class MoEMLP(BaseOP):
 
 
 class RopeAttn(BaseOP):
+    """
+  x
+  ↓
+qkv_proj
+  ↓
+Q/K/V
+  ↓
+AttentionLayer
+  ↓
+o_proj
+  ↓
+output
+    """
     def __init__(
         self,
         config: ModelConfig,

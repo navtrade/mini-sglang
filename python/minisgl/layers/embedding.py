@@ -86,6 +86,17 @@ class ParallelLMHead(VocabParallelEmbedding):
 
     @nvtx_annotate("LMHead")
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Prefill batch 的 hidden states 是 flattened：
+            req0 所有 Q token
+            req1 所有 Q token
+            req2 所有 Q token
+        LMHead 不能对所有 Q token 都产生 sampling logits；
+        每个 request 只需要最后一个 Q token的 logits。
+
+        Decode batch 每个 request 只有一个 Q token，
+        hidden states 已经是：[req0, req1, req2,...]，不需要 get_last_indices()
+        """
         ctx = get_global_ctx()
         batch = ctx.batch
         bs = batch.size

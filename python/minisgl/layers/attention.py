@@ -45,13 +45,28 @@ class AttentionLayer(StateLessOP):
         self.k_norm = k_norm
 
     def forward(self, qkv: torch.Tensor) -> torch.Tensor:
+        """
+        qkv shape: [total_tokens, qo_dim + kv_dim + kv_dim]
+        split成：
+            q: [total_tokens, qo_attn_dim]
+            k: [total_tokens, kv_attn_dim]
+            v: [total_tokens, kv_attn_dim]
+        其中：
+            qo_attn_dim = num_qo_heads * head_dim
+            kv_attn_dim = num_kv_heads * head_dim
+        """
         ctx = get_global_ctx()
         q, k, v = qkv.split([self.qo_attn_dim, self.kv_attn_dim, self.kv_attn_dim], dim=-1)
         if self.q_norm is not None:
             self.q_norm.forward_inplace(q.view(-1, self.num_qo_heads, self.head_dim))
         if self.k_norm is not None:
             self.k_norm.forward_inplace(k.view(-1, self.num_kv_heads, self.head_dim))
+        
+        # Q/K 应用位置编码，V 不应用
         q, k = self.rotary.forward(ctx.batch.positions, q, k)
         q = q.view(-1, self.num_qo_heads, self.head_dim)
         o = ctx.attn_backend.forward(q, k, v, self.layer_id, ctx.batch)
-        return o.view(-1, self.qo_attn_dim)
+
+        # 输出shape: [total_tokens, num_qo_heads * head_dim]
+        # 后续 o_proj 会处理它
+        return o.view(-1, self.qo_attn_dim) 

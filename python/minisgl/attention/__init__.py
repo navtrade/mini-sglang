@@ -53,11 +53,15 @@ def create_attention_backend(
     backend: str,
     config: ModelConfig,
 ) -> BaseAttnBackend:
+    """
+    支持混合注意力后端，如fa,fi   
+    表示prefill 使用 FlashAttention，decode  使用 FlashInfer
+    """
     validate_attn_backend(backend, allow_auto=False)
     if "," in backend:
         assert backend.count(",") == 1, "Only one comma is allowed in hybrid backend"
         p_backend, d_backend = backend.split(",", 1)
-        if p_backend != d_backend:
+        if p_backend != d_backend: # 如果两个名字不相同，例如：fa,fa，只会创建一个
             logger.info(f"Using hybrid attention backend: prefill={p_backend}, decode={d_backend}")
             p_backend = create_attention_backend(p_backend, config)
             d_backend = create_attention_backend(d_backend, config)

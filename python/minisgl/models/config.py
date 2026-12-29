@@ -6,10 +6,10 @@ from transformers import PretrainedConfig
 
 @dataclass(frozen=True)
 class RotaryConfig:
-    head_dim: int
-    rotary_dim: int
+    head_dim: int       # 每个att_head维度
+    rotary_dim: int                 
     max_position: int
-    base: float
+    base: float         # RoPE theta
     scaling: Dict[str, Any] | None
 
 
@@ -35,10 +35,18 @@ class ModelConfig:
 
     @property
     def is_moe(self) -> bool:
+        """
+        该属性用于：
+            权重加载时判断是否需要专家堆叠
+            engine 是否初始化 MoE backend
+        """
         return "moe" in self.model_type
 
     @classmethod
     def from_hf(cls, config: PretrainedConfig) -> ModelConfig:
+        """
+        将 Hugging Face PretrainedConfig 转换成 ModelConfig
+        """
         if hasattr(config, "text_config") and config.text_config is not None:
             top = config
             config = config.text_config

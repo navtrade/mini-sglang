@@ -231,6 +231,8 @@ class Scheduler(SchedulerIOMixin):
         self.cache_manager.cache_req(req, finished=True)
 
     def _prepare_batch(self, batch: Batch) -> ForwardInput:
+        """
+        """
         self.engine.graph_runner.pad_batch(batch)
         self.cache_manager.allocate_paged(batch.reqs)
         batch.positions = _make_positions(batch, self.device)
@@ -263,6 +265,18 @@ class Scheduler(SchedulerIOMixin):
 
 
 def _make_positions(batch: Batch, device: torch.device) -> torch.Tensor:
+    """
+    req.cached_len = 3
+    req.device_len = 7
+    req.extend_len = 4
+    那么该 request 的 positions 是：[3, 4, 5, 6]
+
+    所有 request 的 positions 会连续拼接到一个一维 tensor 中。    
+    req1 positions = [3, 4, 5, 6]
+    req2 positions = [0, 1]
+
+    返回的batch.positions = [3, 4, 5, 6, 0, 1]
+    """
     needed_size = sum(r.extend_len for r in batch.padded_reqs)
     indices_host = torch.empty(needed_size, dtype=torch.int32, pin_memory=True)
     offset = 0
@@ -279,6 +293,32 @@ def _make_positions(batch: Batch, device: torch.device) -> torch.Tensor:
 
 
 def _make_input_tuple(batch: Batch, device: torch.device) -> Indice2D:
+    """
+    mapping_host和batch.positions长度相同，对每个 request，
+    给它对应的所有 token 填入该 request 的 table_idx
+
+    req1.table_idx = 7
+    req1.extend_len = 4
+
+    req2.table_idx = 2
+    req2.extend_len = 2
+    
+    那么：mapping_host = [7, 7, 7, 7, 2, 2]
+    表示：第 0~3 个 token 属于 table_idx 7，第 4~5 个 token 属于 table_idx 2
+
+    返回： (请求所在的 table_idx, 该 token 在请求序列中的逻辑位置)，二维索引tuple
+    (7, 3)
+    (7, 4)
+    (7, 5)
+    (7, 6)
+    (2, 0)
+    (2, 1)
+
+    用途： 
+        1. 读取每个待处理 token 的 token id： token_pool[table_idx, position]
+        2. 读取每个 token 对应的物理 KV Cache page：page_table[table_idx, position]    
+
+    """
     mapping_host = torch.empty(len(batch.positions), dtype=torch.int64, pin_memory=True)
     offset = 0
     for req in batch.padded_reqs:

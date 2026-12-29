@@ -16,6 +16,7 @@ def get_model_class(model_architecture: str, model_config: ModelConfig):
     if model_architecture not in _MODEL_REGISTRY:
         raise ValueError(f"Model architecture {model_architecture} not supported")
     module_path, class_name = _MODEL_REGISTRY[model_architecture]
+    # 所有模型文件不是在包初始化时全部 import，而是按需动态加载
     module = importlib.import_module(module_path, package=__package__)
     model_cls = getattr(module, class_name)
     return model_cls(model_config)

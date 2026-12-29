@@ -49,7 +49,9 @@ class Engine:
         # ======================= Model initialization ========================
         set_rope_device(self.device)
         with torch.device("meta"), torch_dtype(config.dtype):
+            # 建立模型结构和参数 shape
             self.model = create_model(config.model_config)
+        # 加载权重
         self.model.load_state_dict(self._load_weight_state_dict(config))
 
         # ======================= KV cache initialization ========================

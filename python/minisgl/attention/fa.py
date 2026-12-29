@@ -81,10 +81,14 @@ class FlashAttentionBackend(BaseAttnBackend):
         cu_seqlens_k = torch.tensor([0] + seqlens_k, **CPU_KWARGS).cumsum_(dim=0)
         cu_seqlens_k = cu_seqlens_k.to(device, non_blocking=True)
 
+        # 三种 Q layout
+        # 1. Decode，所有 request 都只新增 1 个 Q
         if max_seqlen_q == 1:
             cu_seqlens_q = torch.arange(0, padded_size + 1, device=device, dtype=torch.int32)
+        # 2. Prefill，没有任何 cache hit
         elif all(l == 0 for l in cached_lens):  # prefill with no cache hit
             cu_seqlens_q = cu_seqlens_k
+        # 3. Partial cache hit
         else:  # normal extend prefill, with partial cache hit
             cu_seqlens_q = torch.tensor([0] + seqlens_q, **CPU_KWARGS).cumsum_(dim=0)
             cu_seqlens_q = cu_seqlens_q.to(self.kvcache.device, non_blocking=True)

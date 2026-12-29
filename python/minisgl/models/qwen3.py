@@ -11,6 +11,7 @@ from .base import BaseLLMModel
 from .utils import GatedMLP as Qwen3MLP
 from .utils import RopeAttn as Qwen3Attn
 
+# 只用于静态类型检查，运行时不会导入
 if TYPE_CHECKING:
     from .config import ModelConfig
 
@@ -34,9 +35,17 @@ class Qwen3DecoderLayer(BaseOP):
     def forward(
         self, x: torch.Tensor, residual: torch.Tensor | None = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
+
+        # 输入norm
         x, residual = self.input_layernorm.forward(x, residual)
+
+        # 自注意力
         x = self.self_attn.forward(x)
+
+        # 注意力后norm
         x, residual = self.post_attention_layernorm.forward(x, residual)
+
+        # mlp
         x = self.mlp.forward(x)
         return x, residual
 
@@ -56,14 +65,22 @@ class Qwen3Model(BaseOP):
         )
 
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        # emb
         x = self.embed_tokens.forward(input_ids)
+
+        # 多个decoder_layer
         residual: torch.Tensor | None = None
         for layer in self.layers.op_list:
             x, residual = layer.forward(x, residual)
+
+        # 隐藏状态最终输出前norm
         return self.norm.forward(x, residual)[0]
 
 
 class Qwen3ForCausalLM(BaseLLMModel):
+    """
+    完整的因果语言模型，负责把隐藏状态转成 vocabulary logits
+    """
     def __init__(self, config: ModelConfig):
         self.model = Qwen3Model(config)
         self.lm_head = ParallelLMHead(
