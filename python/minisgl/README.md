@@ -24,3 +24,56 @@ TableManager 管“请求占用哪些逻辑行”
 CacheManager 管“这些逻辑位置对应哪些物理页”
 page_table 是它们共享的连接桥梁：
 逻辑请求行 <-> 实际 KV Cache 物理位置
+
+
+```
+# 新请求进入
+UserMsg
+  ↓
+PrefillManager
+  ↓
+match_prefix(input_ids[:-1])
+  ↓
+获得 cached_len 和 cache handle
+  ↓
+lock handle
+  ↓
+分配请求槽位 table_idx
+  ↓
+复制匹配前缀对应的 page_table
+  ↓
+只计算未命中的 tail 部分
+
+# Prefill写入KV
+模型计算 K/V
+  ↓
+AttentionBackend.forward
+  ↓
+kvcache.store_kv(k, v, batch.out_loc, layer_id)
+  ↓
+CUDA kernel 写入 page_table 指向的物理 slot
+
+# 后续Decode
+新生成 token
+  ↓
+append 到请求 input_ids
+  ↓
+cached_len 更新
+  ↓
+继续使用 page_table
+  ↓
+只写入下一个物理 slot
+  ↓
+Attention 从 KV pool 读取已有内容
+
+# 请求完成
+insert_prefix
+  ↓
+如果 finished：
+    释放尾部未缓存空间
+    释放请求 slot
+  ↓
+否则：
+    保留 tail page
+    更新并锁定新 handle
+```

@@ -23,9 +23,17 @@ class MHAKVCache(BaseKVCachePool):
         dtype: torch.dtype,
         device: torch.device,
     ) -> None:
+        """
+        在初始化时一次性分配整块显存：
+            2：K 和 V
+            num_layers：模型层数
+            num_pages：缓存页数
+            page_size：每页包含的 token 数
+            local_kv_heads：当前 TP rank 的 KV head 数
+            head_dim：每个 head 的维度
+        """
         tp_info = get_tp_info()
         local_kv_heads = div_even(num_kv_heads, tp_info.size, allow_replicate=True)
-        # shape: 2个kv，层数，页数，页大小，tp时本地kv头数，头维度
         self._kv_buffer = torch.empty(
             (2, num_layers, num_pages, page_size, local_kv_heads, head_dim),
             device=device,
@@ -46,6 +54,10 @@ class MHAKVCache(BaseKVCachePool):
     def store_kv(
         self, k: torch.Tensor, v: torch.Tensor, out_loc: torch.Tensor, layer_id: int
     ) -> None:
+        """
+        Attention 后端每计算一层都会调用
+        out_loc: 是当前 batch token 对应的物理位置
+        """
         from minisgl.kernel import store_cache
 
         store_cache(

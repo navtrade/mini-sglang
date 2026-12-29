@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 class EngineConfig:
     model_path: str
     tp_info: DistributedInfo
-    dtype: torch.dtype
+    dtype: torch.dtype                      # 推理精度
     max_running_req: int = 256
     attention_backend: str = "auto"
     moe_backend: str = "auto"
@@ -25,9 +25,13 @@ class EngineConfig:
     page_size: int = 1
     memory_ratio: float = 0.9
     distributed_timeout: float = 60.0
-    use_dummy_weight: bool = False
+    use_dummy_weight: bool = False          # 随机初始化权重，常用于性能测试
     use_pynccl: bool = True
-    max_seq_len_override: int | None = None
+
+    # 手动限制最大长度
+    max_seq_len_override: int | None = None 
+
+    # 手动指定 KV Cache 页数
     num_page_override: int | None = None  # if not None, will override the number of pages
 
     @cached_property

@@ -19,16 +19,16 @@ class RadixTreeNode:
 
     def __init__(self, key_fn: KEY_FN, tic: int | None = None) -> None:
         self.key_fn = key_fn
-        self.children: Dict[Any, RadixTreeNode] = {}
+        self.children: Dict[Any, RadixTreeNode] = {}   
         self._parent: RadixTreeNode | None = None
-        self.ref_count: int = 0
+        self.ref_count: int = 0             # 被多少个请求锁定
         self.uuid = RadixTreeNode.counter
         RadixTreeNode.counter += 1
-        self.timestamp = tic or time.monotonic_ns()
+        self.timestamp = tic or time.monotonic_ns() # 最近访问时间，用于 LRU 淘汰
 
         # these fields should be updated later
-        self._key: torch.Tensor
-        self._value: torch.Tensor
+        self._key: torch.Tensor     # 该节点对应的 token 序列片段
+        self._value: torch.Tensor   # 对应的物理 KV slot
         self._length: int
 
     def set_key_value(self, key: torch.Tensor, value: torch.Tensor) -> None:
@@ -67,6 +67,11 @@ class RadixTreeNode:
         return fast_compare_key(self._key, input_ids)
 
     def split_at(self, pos: int) -> RadixTreeNode:
+        """
+        分裂返回的新节点，保存公共前缀
+
+        旧节点保存原缓存中的剩余没匹配到的后缀
+        """
         assert 0 < pos < self.length
         parent = self.parent
 
@@ -89,6 +94,9 @@ class RadixCacheHandle(BaseCacheHandle):
     node: RadixTreeNode
 
     def get_matched_indices(self) -> torch.Tensor:
+        """
+        沿节点向上收集所有物理 KV slot
+        """
         node = self.node
         value_list: List[torch.Tensor] = []
         while not node.is_root():
@@ -111,6 +119,11 @@ class RadixPrefixCache(BasePrefixCache):
         self.root_node.ref_count = 1  # root is always protected
 
     def lock_handle(self, handle: BaseCacheHandle, unlock: bool = False) -> None:
+        """
+        匹配到缓存后，如果这段缓存没有锁定，可能在使用期间被淘汰
+        流程：match_prefix->lock_handle->执行 prefill/decode->unlock_handle
+        锁定时：从 evictable_size 转移到 protected_size
+        """
         assert isinstance(handle, RadixCacheHandle)
         node = handle.node
         if unlock:
@@ -134,9 +147,18 @@ class RadixPrefixCache(BasePrefixCache):
         return MatchResult(RadixCacheHandle(prefix_len, node))
 
     def insert_prefix(self, input_ids: torch.Tensor, indices: torch.Tensor) -> InsertResult:
+        """
+        把一段 token 序列及其对应的 KV 缓存位置插入 Radix 树，并返回插入结果
+        
+        indices: 对应的kv_cache缓存位置
+        """
         insert_len = align_down(len(input_ids), self.page_size)
         input_ids, indices = input_ids[:insert_len], indices[:insert_len]
+
+        # 与input_ids匹配的公共前缀node和长度
         node, prefix_len = self._tree_walk(input_ids)
+
+        # 没完全匹配，公共前缀节点后插入新节点，存没匹配的kv_cache
         if prefix_len != insert_len:  # NOTE: prefix_len < insert_len
             new_node = RadixTreeNode(self.key_fn)
             new_node.set_key_value(input_ids[prefix_len:], indices[prefix_len:].clone())
@@ -203,35 +225,55 @@ class RadixPrefixCache(BasePrefixCache):
         return leave_nodes
 
     def _tree_walk(self, input_ids: torch.Tensor) -> Tuple[RadixTreeNode, int]:
+        """
+        返回树中已匹配的前缀长度 prefix_len 和对应节点
+
+        查找时如果新旧序列只部分匹配，还可能把原节点拆分，以保存公共前缀
+        """
         prefix_len = 0
         indice_len = len(input_ids)
         node = self.root_node
-        tic = time.monotonic_ns()
+        tic = time.monotonic_ns() # 本次匹配的统一时间戳，用于更新节点的 LRU 时间
 
         while prefix_len < indice_len:
+            # key结构，例如 page_size = 16 时，key_fn 返回前 16 个 token 的元组
             child_node = node.children.get(self.key_fn(input_ids[prefix_len:]))
-            if child_node is None:
-                return node, prefix_len
+            if child_node is None: 
+                return node, prefix_len # 是叶子节点返回
+ 
+            # 这个节点在后续插入时会作为新节点的父节点
             node = child_node  # walk to child node
 
             # NOTE: at least 1 page is matched, so match_len >= page_size
             match_len = node.get_match_len(input_ids[prefix_len:])
+
+            # 匹配长度向下对齐到 page size。
+            # 例如：match_len = 18,page_size = 16
+            # 只保留：16 个完整缓存 token, 剩余不足一页的部分不能使用
             match_len = align_down(match_len, self.page_size)
             prefix_len += match_len
 
             # need to split the node if not fully matched
+            # 如果匹配长度短于节点长度，说明两个前缀只在中间部分相同，需要分裂节点
             if match_len != node.length:
+                # 返回的node是公共前缀的节点
                 node = node.split_at(match_len)
                 node.timestamp = tic
                 return node, prefix_len
 
             # update timestamp for accessed node
+            # 当前节点被完整匹配到，因此更新它的访问时间，供 LRU 淘汰使用
+            # 继续循环遍历children
             node.timestamp = tic
 
         return node, prefix_len
 
 
 def _get_key_fn(page_size: int) -> KEY_FN:
+    """
+    KV 会按 page 为单位管理，因此 Radix Key 同样按 page 对齐：
+    例如 page_size = 16 时，一个节点通常以连续 16 个 token 为检索粒度。
+    """
     if page_size == 1:
         return lambda x: x[0].item()
     return lambda x: tuple(x[:page_size].tolist())

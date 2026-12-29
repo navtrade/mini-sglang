@@ -15,9 +15,17 @@ class BaseKVCachePool(ABC):
 
     @abstractmethod
     def k_cache(self, index: int) -> torch.Tensor: ...
+    """
+    获取某一层的K Cache
+    index: layer_id
+    """
 
     @abstractmethod
     def v_cache(self, index: int) -> torch.Tensor: ...
+    """
+        获取某一层的V Cache
+        index: layer_id
+        """
 
     @abstractmethod
     def store_kv(
@@ -39,10 +47,14 @@ class BaseKVCachePool(ABC):
 
 @dataclass(frozen=True)
 class BaseCacheHandle(ABC):
-    cached_len: int
+    # 缓存句柄，保存匹配到的缓存长度
+    cached_len: int 
 
     @abstractmethod
     def get_matched_indices(self) -> torch.Tensor: ...
+    """
+    获得匹配前缀对应的物理 slot。句柄用于防止匹配结果被淘汰。
+    """
 
 
 class SizeInfo(NamedTuple):
@@ -81,7 +93,7 @@ class BasePrefixCache(ABC):
 
     @abstractmethod
     def match_prefix(self, input_ids: torch.Tensor) -> MatchResult:
-        """
+        """      
         Match prefix and return the indices of the matched prefix in the cache.
         This operation will not modify the cache.
         The returned indices is only safe to use when the handle is locked.
@@ -128,8 +140,8 @@ class BasePrefixCache(ABC):
     @property
     @abstractmethod
     def size_info(self) -> SizeInfo:
-        """Get the size information of the cache."""
+        """查询可淘汰和受保护的容量,Get the size information of the cache."""
 
     @abstractmethod
     def check_integrity(self) -> None:
-        """Check the integrity of the cache. Raise an error if the cache is corrupted."""
+        """检查缓存一致性,Check the integrity of the cache. Raise an error if the cache is corrupted."""
