@@ -16,10 +16,19 @@ class ServerArgs(SchedulerConfig):
     server_host: str = "127.0.0.1"
     server_port: int = 1919
     num_tokenizer: int = 0
-    silent_output: bool = False
+    silent_output: bool = False     # shell mode 下关闭 INFO 日志
 
     @property
     def share_tokenizer(self) -> bool:
+        """
+        num_tokenizer = 0 时：tokenizer 和 detokenizer 共用一个进程
+
+        num_tokenizer > 0 时：各进程使用不同 ZMQ 地址
+            detokenizer-0
+            tokenizer-0
+            tokenizer-1
+        ...
+        """
         return self.num_tokenizer == 0
 
     @property

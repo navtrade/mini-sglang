@@ -17,15 +17,21 @@ class VocabParallelEmbedding(BaseOP):
         num_embeddings: int,
         embedding_dim: int,
     ):
+        """
+        
+        """
         super().__init__()
         tp_info = get_tp_info()
         tp_rank = tp_info.rank
         self.tp_size = tp_info.size
         self.num_embeddings = num_embeddings
+        # 每个 rank 最多分到多少 vocab 行
         self.num_embeddings_tp = div_ceil(num_embeddings, self.tp_size)
         start_idx = self.num_embeddings_tp * tp_rank
+
+        # 处理最后一个tp分到的权重非整数情况
         finish_idx = min(start_idx + self.num_embeddings_tp, num_embeddings)
-        self.vocab_range = (start_idx, finish_idx - start_idx)
+        self.vocab_range = (start_idx, finish_idx - start_idx) 
         self.weight = torch.empty(self.num_embeddings_tp, embedding_dim)
         self._comm = DistributedCommunicator()
 
@@ -39,6 +45,7 @@ class VocabParallelEmbedding(BaseOP):
             vocab_range=self.vocab_range if self.tp_size > 1 else None,
         )
 
+        # 所有 rank 的局部 embedding 结果做 all-reduce 求和
         return self._comm.all_reduce(y) if self.tp_size > 1 else y
 
 
@@ -87,6 +94,8 @@ class ParallelLMHead(VocabParallelEmbedding):
     @nvtx_annotate("LMHead")
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
+        logits = hidden_states @ weight.T + bias
+
         Prefill batch 的 hidden states 是 flattened：
             req0 所有 Q token
             req1 所有 Q token

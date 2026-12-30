@@ -51,6 +51,7 @@ def _unwrap_msg(msg: BaseFrontendMsg) -> List[UserReply]:
 
 
 class GenerateRequest(BaseModel):
+    """对应 /generate接口，只支持纯文本 prompt"""
     prompt: str
     max_tokens: int
     ignore_eos: bool = False
@@ -107,6 +108,14 @@ class FrontendManager:
     event_map: Dict[int, asyncio.Event] = field(default_factory=dict)
 
     def new_user(self) -> int:
+        """
+        每个请求都会创建,因此每个 HTTP 请求都有独立的：
+            UID
+            回复缓冲区
+            asyncio event
+
+        多个并发请求不会混在一起。
+        """
         uid = self.uid_counter
         self.uid_counter += 1
         self.ack_map[uid] = []
@@ -117,6 +126,7 @@ class FrontendManager:
         while True:
             msg = await self.recv_tokenizer.get()
             for msg in _unwrap_msg(msg):
+                # 如果 UID 已不存在，例如客户端取消后已 abort，则忽略回复
                 if msg.uid not in self.ack_map:
                     continue
                 self.ack_map[msg.uid].append(msg)
@@ -132,6 +142,7 @@ class FrontendManager:
         await self.send_tokenizer.put(msg)
 
     async def wait_for_ack(self, uid: int):
+        """这个异步生成器负责等待某个 UID 的回复,然后逐个 yield 回复"""
         event = self.event_map[uid]
 
         while True:
@@ -345,7 +356,6 @@ async def shell_completion(req: OpenAICompletionRequest):
         media_type="text/event-stream",
         background=BackgroundTask(lambda: _abort),
     )
-
 
 
 async def shell():

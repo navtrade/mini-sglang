@@ -51,6 +51,12 @@ def launch_server(run_shell: bool = False) -> None:
 
         from minisgl.tokenizer import tokenize_worker
 
+        """
+        使用 spawn，每个 worker 都重新加载 Python 模块。因此：
+            target 函数必须可导入
+            不能依赖当前进程的局部变量
+            CUDA/GPU 初始化需要在子进程内完成
+        """
         mp.set_start_method("spawn", force=True)
 
         world_size = server_args.tp_info.size
