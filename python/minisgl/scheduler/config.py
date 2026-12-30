@@ -22,6 +22,9 @@ class SchedulerConfig(EngineConfig):
 
     @property
     def zmq_backend_addr(self) -> str:
+        """
+        rank0地址，多个 tokenizer worker 发消息给主scheduler rank
+        """
         return "ipc:///tmp/minisgl_0" + self._unique_suffix
 
     @property
@@ -30,6 +33,9 @@ class SchedulerConfig(EngineConfig):
 
     @property
     def zmq_scheduler_broadcast_addr(self) -> str:
+        """
+        rank0 广播消息给 其他rank的地址
+        """
         return "ipc:///tmp/minisgl_2" + self._unique_suffix
 
     @property
