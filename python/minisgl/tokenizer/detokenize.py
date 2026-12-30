@@ -53,25 +53,61 @@ def find_printable_text(text: str):
 
 @dataclass
 class DecodeStatus:
-    decoded_ids: List[int]
+    # 该请求已经生成的全部 token ID
+    decoded_ids: List[int]  
+
+    # 已经确认、可以发送的完整文本
     decoded_str: str
+
+    # 上次读取/检查的 token 边界
     read_offset: int  # length of read ids
+
+    # surrogate/checkpoint 边界
     surr_offset: int  # length of surr ids
+
+    # 已经发送给前端的文本长度
     sent_offset: int  # length of sent out string
 
 
 class DetokenizeManager:
+    """
+    它负责把 scheduler 每次产生的一个 token ID 转成可发送给用户的文本增量
+    """
     def __init__(self, tokenizer: PreTrainedTokenizerBase) -> None:
+        # 每个请求 UID 都有独立状态，不同请求的流式状态互不干扰
         # uid -> DecodeStatus
         self.decode_map: Dict[int, DecodeStatus] = {}
         self.tokenizer = tokenizer
         self.eos_token_id = self.tokenizer.eos_token_id
 
     def detokenize(self, msgs: List[DetokenizeMsg]) -> List[str]:
+        """
+        模型生成的 token 不一定对应完整字符。
+
+        例如：
+
+            一个中文字符可能由多个字节/子词 token 表示
+            一个英文单词可能被拆成多个 token
+            BPE token 边界可能影响前后 token 的 decode 结果
+            tokenizer 可能先产生不完整 UTF-8 字节，随后才能形成完整字符
+        
+        因此不能简单地：decode(new_token),然后直接发送给用户
+
+        第一次 output_str = "Hello"
+        sent_offset = 0
+        incremental = "Hello"
+
+        第二次 output_str = "Hello world"
+        sent_offset = 5
+        incremental = " world" 
+        """
+
         read_ids: List[List[int]] = []
         surr_ids: List[List[int]] = []
         for msg in msgs:
-            if msg.uid not in self.decode_map:
+
+            # 新decode请求创建DecodeStatus
+            if msg.uid not in self.decode_map: 
                 self.decode_map[msg.uid] = DecodeStatus(
                     decoded_ids=[],
                     decoded_str="",
@@ -80,6 +116,9 @@ class DetokenizeManager:
                     sent_offset=0,
                 )
             s = self.decode_map[msg.uid]
+
+            # 本轮既是最后一轮，又是 EOS token，则不把 EOS 加入 decoded_ids
+            # 因为 EOS 是结束标记，不应该显示给用户
             if not (msg.finished and msg.next_token == self.eos_token_id):
                 s.decoded_ids.append(msg.next_token)
             read_ids.append(s.decoded_ids[s.surr_offset :])

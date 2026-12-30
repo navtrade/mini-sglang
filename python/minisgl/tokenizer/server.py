@@ -58,7 +58,9 @@ def tokenize_worker(
 
     try:
         while True:
+            # 先阻塞等待一条消息
             pending_msg = _unwrap_msg(recv_listener.get())
+            # 如果 local_bs > 1，会尝试从队列再收更多消息，凑到 local_bs
             while len(pending_msg) < local_bs and not recv_listener.empty():
                 pending_msg.extend(_unwrap_msg(recv_listener.get()))
 
@@ -67,7 +69,11 @@ def tokenize_worker(
             detokenize_msg = [m for m in pending_msg if isinstance(m, DetokenizeMsg)]
             tokenize_msg = [m for m in pending_msg if isinstance(m, TokenizeMsg)]
             abort_msg = [m for m in pending_msg if isinstance(m, AbortMsg)]
+            
+            # 确保没有未知消息类型
             assert len(detokenize_msg) + len(tokenize_msg) + len(abort_msg) == len(pending_msg)
+
+            # Scheduler发来的，转成增量文本，发给API Server
             if len(detokenize_msg) > 0:
                 replies = detokenize_manager.detokenize(detokenize_msg)
                 batch_output = BatchFrontendMsg(
@@ -84,6 +90,7 @@ def tokenize_worker(
                     batch_output = batch_output.data[0]
                 send_frontend.put(batch_output)
 
+            # API Server发来的，tokenize后，发给scheduler
             if len(tokenize_msg) > 0:
                 tensors = tokenize_manager.tokenize(tokenize_msg)
                 batch_output = BatchBackendMsg(
@@ -99,6 +106,8 @@ def tokenize_worker(
                 if len(batch_output.data) == 1:
                     batch_output = batch_output.data[0]
                 send_backend.put(batch_output)
+
+            # API Server发来的取消请求，再发给Scheduler取消
             if len(abort_msg) > 0:
                 batch_output = BatchBackendMsg(
                     data=[AbortBackendMsg(uid=msg.uid) for msg in abort_msg]

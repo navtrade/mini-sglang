@@ -64,6 +64,7 @@ def launch_server(run_shell: bool = False) -> None:
         # so that we can guarantee all subprocesses are ready
         ack_queue: mp.Queue[str] = mp.Queue()
 
+        # 多个scheduler
         for i in range(world_size):
             new_args = replace(
                 server_args,
@@ -77,6 +78,7 @@ def launch_server(run_shell: bool = False) -> None:
             ).start()
 
         num_tokenizers = server_args.num_tokenizer
+        
         # DeTokenizer, only 1
         mp.Process(
             target=tokenize_worker,
@@ -93,6 +95,8 @@ def launch_server(run_shell: bool = False) -> None:
             daemon=False,
             name="minisgl-detokenizer-0",
         ).start()
+
+        # 多个tokenizer
         for i in range(num_tokenizers):
             mp.Process(
                 target=tokenize_worker,

@@ -33,10 +33,12 @@ class ServerArgs(SchedulerConfig):
 
     @property
     def zmq_frontend_addr(self) -> str:
+        """API Server的zmq地址"""
         return "ipc:///tmp/minisgl_3" + self._unique_suffix
 
     @property
     def zmq_tokenizer_addr(self) -> str:
+        """共享模式时，tokenizer和detokenizer是同一个地址"""
         if self.share_tokenizer:
             return self.zmq_detokenizer_addr
         result = "ipc:///tmp/minisgl_4" + self._unique_suffix
