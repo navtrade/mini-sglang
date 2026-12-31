@@ -1,0 +1,1 @@
+它负责的是“当前进程是 TP 的哪个 rank，以及 Tensor Parallel 运算如何跨 rank 通信”。

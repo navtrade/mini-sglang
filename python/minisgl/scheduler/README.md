@@ -1,25 +1,22 @@
-各位rank的scheduler状态应该一致
+
+TP模式下，为什么scheudler进程数要等于tp数？
 ```
-对于请求消息，rank 0 和其他 rank 都各自处理广播来的同一份消息；它们不是把本地状态汇报给 rank 0，而是各自维护一份“应当相同”的 Scheduler 状态。
+所有scheduler进程共同组成一个逻辑 Scheduler / 一个 TP 模型实例
 
-它们各自维护自己的：
-    prefill_manager
-    decode_manager
-    table_manager
-    cache_manager
-    finished_reqs
-    Req 对象
-    Scheduler 调度状态
+一个逻辑请求
+    ↓
+一个逻辑 Scheduler
+    ↓
+模型被 TP 切分到多个 GPU/rank
+    ↓
+多个 scheduler进程分别执行本 rank 的部分
+    ↓
+rank0通过分布式通信收集所有结果logits
+    ↓
+采样token返回用户
 
-rank 0 不知道 rank 1 的 prefill_manager 内部有什么。rank 1也不需要把自己的状态汇报给 rank 0
+TP 模式执行需要每个 rank 状态一致，rank0的scheduler接收消息，并广播给其他rank，每个 rank 的 Scheduler 调度出相同的 batch
 
-因为所有 rank 都应当收到完全相同的消息序列，并且都执行相同的处理代码。
-应当始终保持相同的请求集合和相同的队列状态。
-
-```
-
-TP 模型执行为什么需要每个 rank 状态一致？
-```
 例如 LMHead：output_tensor = self._comm.all_gather(logits)
 
 所有 rank 都必须参与同一个 all-gather。
@@ -31,8 +28,6 @@ TP 模型执行为什么需要每个 rank 状态一致？
     rank 1 进入不同形状的 forward
     collective communication 的 shape 或调用顺序不匹配
     可能 deadlock、报错，或者计算错误
-
-所以当前设计要求：每个 rank 的 Scheduler 调度出相同的 batch
 
 这也是为什么每个 rank 都要独立处理广播来的相同消息。
 ```

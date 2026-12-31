@@ -16,21 +16,32 @@ if TYPE_CHECKING:
 class DistributedImpl(ABC):
     @abstractmethod
     def all_reduce(self, x: torch.Tensor) -> torch.Tensor: ...
+    """跨 rank 求和"""
 
     @abstractmethod
     def all_gather(self, x: torch.Tensor) -> torch.Tensor: ...
+    """收集各 rank 的局部 tensor"""
 
 
 @dataclass
 class TorchDistributedImpl(DistributedImpl):
+    """
+    未启用 PyNCCL 时，默认使用 torch.distributed
+    """
     def all_reduce(self, x: torch.Tensor) -> torch.Tensor:
         tp_size = dist.get_world_size()
         if tp_size == 1:
             return x
+        # 它直接修改输入 tensor,结果是所有 rank 的相同全局求和结果
         dist.all_reduce(x, op=dist.ReduceOp.SUM)
         return x
 
     def all_gather(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        它假设要收集的 tensor 在第 0维拼接
+        例如每 rank 的 local tensor shape： [local_vocab, hidden]
+                            TP=4 时，输出： [4 * local_vocab, hidden]
+        """
         tp_size = dist.get_world_size()
         if tp_size == 1:
             return x
@@ -61,10 +72,14 @@ class PyNCCLDistributedImpl(DistributedImpl):
 
 
 class DistributedCommunicator:
+    """
+    始终使用最后一个插件
+    启用 PyNCCL 后，会追加实现，所有模型通信自动切换到 PyNCCL
+    """
     plugins: List[DistributedImpl] = [TorchDistributedImpl()]
 
     def all_reduce(self, x: torch.Tensor) -> torch.Tensor:
-        return self.plugins[-1].all_reduce(x)
+        return self.plugins[-1].all_reduce(x) 
 
     def all_gather(self, x: torch.Tensor) -> torch.Tensor:
         return self.plugins[-1].all_gather(x)
@@ -87,6 +102,7 @@ def enable_pynccl_distributed(
         max_size_bytes=max_bytes,
     )
 
+    
     DistributedCommunicator.plugins.append(PyNCCLDistributedImpl(comm))
 
 
